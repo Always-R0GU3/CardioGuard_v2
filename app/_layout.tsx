@@ -1,24 +1,25 @@
-import { DarkTheme, DefaultTheme, ThemeProvider } from '@react-navigation/native';
-import { Stack } from 'expo-router';
-import { StatusBar } from 'expo-status-bar';
-import 'react-native-reanimated';
-
-import { useColorScheme } from '@/hooks/use-color-scheme';
-
-export const unstable_settings = {
-  anchor: '(tabs)',
-};
+import "./global.css"
+import { Stack } from "expo-router";
+import { Provider } from "react-redux";
+import {persistor, store} from '../store/index'
+import { PersistGate } from "redux-persist/integration/react";
+import { Text } from "react-native";
 
 export default function RootLayout() {
-  const colorScheme = useColorScheme();
-
   return (
-    <ThemeProvider value={colorScheme === 'dark' ? DarkTheme : DefaultTheme}>
-      <Stack>
-        <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-        <Stack.Screen name="modal" options={{ presentation: 'modal', title: 'Modal' }} />
+  <Provider store={store}>
+    <PersistGate loading={<Text>Loading...</Text>} persistor={persistor}>
+      <Stack screenOptions={{headerShown:false}}>
+        <Stack.Screen
+          name="index"
+          options={{headerShown:false}}
+        />
+        <Stack.Screen
+          name="splash"
+          options={{headerShown:false}}
+        />
       </Stack>
-      <StatusBar style="auto" />
-    </ThemeProvider>
-  );
+    </PersistGate>
+  </Provider>
+  )
 }

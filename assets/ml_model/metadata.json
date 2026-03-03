@@ -1,0 +1,13 @@
+{
+    "num_classes": 5,
+    "num_timesteps": 187,
+    "class_names": {
+        "0": "Normal",
+        "1": "Supraventricular",
+        "2": "Ventricular",
+        "3": "Fusion",
+        "4": "Unknown"
+    },
+    "test_accuracy": 0.9789896607398987,
+    "tflite_accuracy": 0.982
+}

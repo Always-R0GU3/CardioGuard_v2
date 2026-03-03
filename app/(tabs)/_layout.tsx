@@ -1,35 +1,33 @@
-import { Tabs } from 'expo-router';
-import React from 'react';
+import { Tabs } from "expo-router";
+import TabBar from "@/components/common/TabBar";
 
-import { HapticTab } from '@/components/haptic-tab';
-import { IconSymbol } from '@/components/ui/icon-symbol';
-import { Colors } from '@/constants/theme';
-import { useColorScheme } from '@/hooks/use-color-scheme';
-
-export default function TabLayout() {
-  const colorScheme = useColorScheme();
-
+export default function TabsLayout() {
   return (
-    <Tabs
-      screenOptions={{
-        tabBarActiveTintColor: Colors[colorScheme ?? 'light'].tint,
-        headerShown: false,
-        tabBarButton: HapticTab,
-      }}>
-      <Tabs.Screen
-        name="index"
-        options={{
-          title: 'Home',
-          tabBarIcon: ({ color }) => <IconSymbol size={28} name="house.fill" color={color} />,
-        }}
-      />
-      <Tabs.Screen
-        name="explore"
-        options={{
-          title: 'Explore',
-          tabBarIcon: ({ color }) => <IconSymbol size={28} name="paperplane.fill" color={color} />,
-        }}
-      />
-    </Tabs>
-  );
+  <Tabs 
+      tabBar={props => <TabBar {...props} />}
+    >
+    <Tabs.Screen
+      name="monitoringscreen"
+      options={{
+        headerShown:false,
+        title: 'Monitoring'
+    }}
+    />
+    <Tabs.Screen
+      name="historyscreen"
+      options={{
+        headerShown:false,
+        title: 'History'
+    }}
+    />
+    <Tabs.Screen
+      name="settingsscreen"
+      options={{
+        headerShown:false, 
+        title: 'Settings'
+    }}
+    />
+    
+  </Tabs>
+  )
 }
