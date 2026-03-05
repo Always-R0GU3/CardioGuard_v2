@@ -8,7 +8,9 @@ import {
   Dimensions,
   AppRegistry,
   ScrollView,
-  Pressable
+  Pressable,
+  PermissionsAndroid,
+  Platform
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Svg, { Polyline, Line } from 'react-native-svg';
@@ -17,6 +19,11 @@ import { predictECG } from '../../utils/ml_model/inference';
 import { getModel } from '../../utils/ml_model/modelLoader';
 import { ECGBuffer, ECGSample } from './ecgBuffer';
 import { simulateAlertDemo } from './handlealerts';
+import { HeartRateCalculator } from './heartRateCalculator';
+import { useBottomTabBarHeight } from '@react-navigation/bottom-tabs';
+import { useIsFocused } from '@react-navigation/native';
+import { Ionicons } from '@expo/vector-icons';
+import * as Location from 'expo-location';
 
 // ─── BLE Constants ────────────────────────────────────────────────
 const DEVICE_NAME         = 'ECG_BLE';
@@ -26,12 +33,21 @@ const CHARACTERISTIC_UUID = 'abcd1234-5678-1234-5678-abcdef123456';
 // ─── Globals (outside component, persists across renders) ─────────
 const bleManager = new BleManager();
 const ecgBuffer  = new ECGBuffer();
+const hrCalculator = new HeartRateCalculator();
 let   connectedDevice: Device | null = null;
 
 // ─── Waveform Config ──────────────────────────────────────────────
 const SCREEN_WIDTH    = Dimensions.get('window').width;
 const WAVEFORM_HEIGHT = 180;
 const DISPLAY_SAMPLES = 360; // 1 second of data at 360 Hz
+
+// ─── Status Bar Styling ────────────────────────────────────────────────
+function FocusAwareStatusBar(props: React.ComponentProps<typeof StatusBar>) {
+  const isFocused = useIsFocused();
+
+  if (!isFocused) return null;
+  return <StatusBar {...props} />;
+}
 
 // ─── Packet Parser ────────────────────────────────────────────────
 function parsePacket(base64Value: string): { timestamp: number; values: number[] } | null {
@@ -66,8 +82,8 @@ interface WaveformProps {
 function ECGWaveform({ samples }: WaveformProps) {
   if (samples.length < 2) {
     return (
-      <View style={styles.waveformContainer}>
-        <Text style={styles.waveformPlaceholder}>Waiting for ECG data...</Text>
+      <View className="h-[180px] justify-center items-center bg-[#06101e] rounded-lg overflow-hidden mt-1">
+        <Text className="text-[#445566] text-xs">Waiting for ECG data...</Text>
       </View>
     );
   }
@@ -91,7 +107,7 @@ function ECGWaveform({ samples }: WaveformProps) {
   }));
 
   return (
-    <View style={styles.waveformContainer}>
+    <View className="h-[180px] justify-center items-center bg-[#06101e] rounded-lg overflow-hidden mt-1">
       <Svg width={SCREEN_WIDTH} height={WAVEFORM_HEIGHT}>
         {/* Horizontal grid lines */}
         {gridLines.map((g, i) => (
@@ -137,6 +153,10 @@ export default function HomeScreen() {
   const [classification, setClassification] = useState<string>('Waiting...');
   const [confidence,     setConfidence]     = useState<number>(0);
 
+  const [heartRate, setHeartRate] = useState<number>(0);
+
+
+  const tabBarHeight = useBottomTabBarHeight();
 
   // ── ML init on mount ──
   useEffect(() => {
@@ -147,21 +167,21 @@ export default function HomeScreen() {
         console.log('[ML] Model loaded ✅');
 
         ecgBuffer.setOnMLWindow(async (window: number[]) => {
-          try {
-            const result = await predictECG(window);
-             // ── ADD THESE TWO LINES ──
-              setClassification(result.className);
-              setConfidence(result.confidence);
-              // ────────────────────────
+        try {
+          const result = await predictECG(window);
+           // ── ADD THESE TWO LINES ──
+            setClassification(result.className);
+            setConfidence(result.confidence);
+           // ────────────────────────
 
-            console.log('─────────────────────────────────────');
-            console.log(`[ML] Class     : ${result.className}`);
-            console.log(`[ML] Confidence: ${(result.confidence * 100).toFixed(1)}%`);
-            console.log(`[ML] All probs : ${result.allProbabilities.map(p => (p * 100).toFixed(1) + '%').join(' | ')}`);
-            console.log('─────────────────────────────────────');
-          } catch (err) {
-            console.error('[ML] Inference error:', err);
-          }
+          console.log('─────────────────────────────────────');
+          console.log(`[ML] Class     : ${result.className}`);
+          console.log(`[ML] Confidence: ${(result.confidence * 100).toFixed(1)}%`);
+          console.log(`[ML] All probs : ${result.allProbabilities.map(p => (p * 100).toFixed(1) + '%').join(' | ')}`);
+          console.log('─────────────────────────────────────');
+        } catch (err) {
+          console.error('[ML] Inference error:', err);
+        }
         });
       } catch (err) {
         console.error('[ML] Model load error:', err);
@@ -170,18 +190,56 @@ export default function HomeScreen() {
     initML();
   }, []);
 
+  // ── Request location permission on screen mount ──
+  useEffect(() => {
+    async function requestLocationPermission() {
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      if (status === 'granted') {
+        console.log('[Location] Permission granted ✅');
+      } else {
+        console.warn('[Location] Permission denied ⚠️ — alerts will send without location');
+      }
+    }
+    requestLocationPermission();
+  }, []); // ← empty deps = runs once on mount only
+
+
   // ── Sample callback: update waveform display ──
   useEffect(() => {
+     hrCalculator.setOnHeartRate((bpm: number) => {
+      setHeartRate(bpm);
+    });
+
     ecgBuffer.setOnSample((sample: ECGSample) => {
       recordingRef.current += 1000 / 360; // accumulate ms
       setRecordingMs(Math.floor(recordingRef.current));
       // Pull latest DISPLAY_SAMPLES from buffer for rendering
       setWaveformData(ecgBuffer.getLatestSamples(DISPLAY_SAMPLES));
+      hrCalculator.push(sample.value); // ← feed HR calculator here
     });
   }, []);
 
   // ── BLE Handlers ──
-  const startBLEScan = useCallback(() => {
+  async function requestBlePermissionsAndroid() {
+    if (Platform.OS !== 'android') return true;
+
+    const perms = [
+      PermissionsAndroid.PERMISSIONS.BLUETOOTH_SCAN,
+      PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT,
+      PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION,
+    ];
+
+    const result = await PermissionsAndroid.requestMultiple(perms);
+    return Object.values(result).every(v => v === PermissionsAndroid.RESULTS.GRANTED);
+  }
+
+  const startBLEScan = useCallback(async() => {
+    const ok = await requestBlePermissionsAndroid();
+    if (!ok) {
+      console.warn('[BLE] Permissions not granted');
+      setBleStatus('disconnected');
+      return;
+    }
     setBleStatus('scanning');
     console.log('[BLE] Scanning for:', DEVICE_NAME);
 
@@ -258,141 +316,86 @@ export default function HomeScreen() {
   };
 
   return (
-    <SafeAreaView style={styles.container}>
-      <StatusBar barStyle="light-content" backgroundColor="#0a0f1e" />
-      <ScrollView contentContainerStyle={{ padding: 16, gap: 12 }}>
+    <SafeAreaView className="flex-1 bg-white" edges={['top']}>
+      <FocusAwareStatusBar
+        barStyle="dark-content"
+        backgroundColor="#0a0f1e"
+        animated={true}
+      />
+      <ScrollView contentContainerStyle={{ padding: 16, gap: 12, paddingBottom: tabBarHeight + 48 }} className="pb-0" showsVerticalScrollIndicator={false}>
+      
+        {/* ── Status Badge ── */}
+        <View className="flex-row items-center bg-[#d4f5e2] rounded-[30px] py-2.5 px-5 self-stretch gap-2.5">
+          <Text className="text-lg">❤️</Text>
+          <Text className="text-base font-bold text-[#1a7a4a]">{classification}</Text>
+        </View>
 
-      {/* ── Status Badge ── */}
-      <View style={styles.statusBadge}>
-        <Text style={styles.statusHeart}>❤️</Text>
-        <Text style={styles.statusText}>{classification}</Text>
-      </View>
+        {/* ── ECG Waveform Card ── */}
+        <View className="bg-[#0f1b2d] rounded-2xl p-4">
+          <Text className="text-[#8899aa] text-xs mb-1">Real ECG Data 360 Hz</Text>
+          <Text className="text-[#556677] text-xs mb-2">{recordingMs} ms recording</Text>
+          <ECGWaveform samples={waveformData} />
+        </View>
 
-      {/* ── ECG Waveform Card ── */}
-      <View style={styles.card}>
-        <Text style={styles.cardLabel}>Real ECG Data 360 Hz</Text>
-        <Text style={styles.cardSubLabel}>{recordingMs} ms recording</Text>
-        <ECGWaveform samples={waveformData} />
-      </View>
+        {/* ── Heart Rate Card ── */}
+        <View className="bg-[#0f1b2d] rounded-2xl p-4">
+          <Text className="text-[#8899aa] text-xs mb-1">Heart Rate</Text>
+          <Text className="text-white text-[52px] font-extrabold leading-[58px]">
+            {heartRate > 0 ? heartRate : '--'}   
+          </Text>
+          <Text className="text-[#8899aa] text-sm">bpm</Text>
+        </View>
 
-      {/* ── Heart Rate Card ── */}
-      <View style={styles.card}>
-        <Text style={styles.cardLabel}>Heart Rate</Text>
-        <Text style={styles.heartRateValue}>80</Text>
-        <Text style={styles.heartRateUnit}>bpm</Text>
-      </View>
+        {/* ── Classification Card ── */}
+        <View className="bg-[#0f1b2d] rounded-2xl p-4">
+          <Text className="text-[#8899aa] text-xs mb-1">Last Classification</Text>
+          <Text className="text-white text-lg font-medium mt-1">{classification}</Text>
+          <Text className="text-[#556677] text-xs mt-1">{(confidence * 100).toFixed(1)}% confidence</Text>
+        </View>
 
-      {/* ── Classification Card ── */}
-      <View style={styles.card}>
-        <Text style={styles.cardLabel}>Last Classification</Text>
-        <Text style={styles.classificationText}>{classification}</Text>
-        <Text style={styles.cardSubLabel}>{(confidence * 100).toFixed(1)}% confidence</Text>
-      </View>
+        {/* ── BLE Card ── */}
+        <View className="bg-[#0f1b2d] rounded-2xl p-4">
+          <Text className="text-[#8899aa] text-xs mb-1">BLE Device</Text>
+          <Text className="text-white text-sm my-1">
+            {bleStatus === 'connected' ? '🔵 Connected to ECG_BLE' : '✖  Not connected'}
+          </Text>
+          <Text className="text-[#556677] text-xs mb-3">Real ECG Data 360 Hz</Text>
 
-      {/* ── BLE Card ── */}
-      <View style={styles.card}>
-        <Text style={styles.cardLabel}>BLE Device</Text>
-        <Text style={styles.bleStatusText}>
-          {bleStatus === 'connected' ? '🔵 Connected to ECG_BLE' : '✖  Not connected'}
-        </Text>
-        <Text style={styles.cardSubLabel}>Real ECG Data 360 Hz</Text>
+          <TouchableOpacity
+            className={`bg-[#00e676] rounded-3xl py-4 items-center mt-3 ${
+              bleStatus === 'connected' ? 'bg-[#1a4a2e]' : ''
+            }`}
+            onPress={startBLEScan}
+            disabled={bleStatus === 'scanning' || bleStatus === 'connecting' || bleStatus === 'connected'}
+            activeOpacity={0.8}
+          >
+            <Text className="text-black text-base font-bold">{buttonLabel()}</Text>
+          </TouchableOpacity>
+        </View>
 
-        <TouchableOpacity
-          style={[
-            styles.connectButton,
-            bleStatus === 'connected' && styles.connectButtonDisabled,
-          ]}
-          onPress={startBLEScan}
-          disabled={bleStatus === 'scanning' || bleStatus === 'connecting' || bleStatus === 'connected'}
-          activeOpacity={0.8}
-        >
-          <Text style={styles.connectButtonText}>{buttonLabel()}</Text>
-        </TouchableOpacity>
-      </View>
+        <View className="bg-[#0f1b2d] rounded-2xl p-4">
+          <Pressable
+            onPress={simulateAlertDemo}
+            android_ripple={{ color: '#1f2933' }}
+            className="flex-row items-center justify-center border border-[#00e676] rounded-3xl py-3 px-4"
+          >
+            <Ionicons name="alert-circle-outline" size={18} color="#00e676" />
+            <Text className="ml-2 text-[#00e676] text-sm font-semibold">
+              Simulate Alert
+            </Text>
+          </Pressable>
 
-      <View style={styles.card}>
-        <Pressable
-          onPress={simulateAlertDemo}
-        >
-          <Text style={styles.connectButton}>Simulate Alert Demo</Text>
-        </Pressable>
-      </View>
+          <Text className="mt-2 text-[11px] text-[#556677] text-center">
+            Trigger a demo alert to call Emergency Services.
+          </Text>
+        </View>
+
       </ScrollView>
     </SafeAreaView>
   );
 }
 
-// ─── Styles ───────────────────────────────────────────────────────
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#0a0f1e',
-    paddingHorizontal: 16,
-    paddingTop: 12,
-    gap: 12,
-  },
-
-  // Status badge (top green pill)
-  statusBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#d4f5e2',
-    borderRadius: 30,
-    paddingVertical: 10,
-    paddingHorizontal: 20,
-    alignSelf: 'stretch',
-    gap: 10,
-  },
-  statusHeart: { fontSize: 18 },
-  statusText:  { fontSize: 16, fontWeight: '700', color: '#1a7a4a' },
-
-  // Generic dark card
-  card: {
-    backgroundColor: '#0f1b2d',
-    borderRadius: 16,
-    padding: 16,
-  },
-  cardLabel:    { color: '#8899aa', fontSize: 13, marginBottom: 4 },
-  cardSubLabel: { color: '#556677', fontSize: 12, marginBottom: 8 },
-
-  // Waveform
-  waveformContainer: {
-    height: WAVEFORM_HEIGHT,
-    justifyContent: 'center',
-    alignItems: 'center',
-    backgroundColor: '#06101e',
-    borderRadius: 8,
-    overflow: 'hidden',
-    marginTop: 4,
-  },
-  waveformPlaceholder: { color: '#445566', fontSize: 13 },
-
-  // Heart rate
-  heartRateValue: { color: '#ffffff', fontSize: 52, fontWeight: '800', lineHeight: 58 },
-  heartRateUnit:  { color: '#8899aa', fontSize: 14 },
-
-  // Classification
-  classificationText: { color: '#ffffff', fontSize: 18, fontWeight: '500', marginTop: 4 },
-
-  // BLE status
-  bleStatusText: { color: '#ffffff', fontSize: 15, marginVertical: 4 },
-
-  // Connect button
-  connectButton: {
-    backgroundColor: '#00e676',
-    borderRadius: 12,
-    paddingVertical: 16,
-    alignItems: 'center',
-    marginTop: 12,
-  },
-  connectButtonDisabled: {
-    backgroundColor: '#1a4a2e',
-  },
-  connectButtonText: {
-    color: '#000000',
-    fontSize: 16,
-    fontWeight: '700',
-  },
-});
+// Keep StyleSheet import for AppRegistry (no styling changes here)
+const styles = StyleSheet.create({});
 
 AppRegistry.registerComponent('main', () => HomeScreen);

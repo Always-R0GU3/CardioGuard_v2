@@ -22,6 +22,9 @@ export default function Otpverification(){
     const userId = useAppSelector((state) => state.user.userId)
     const email = useAppSelector((state) => state.user.email)
     const fullName = useAppSelector((state) => state.user.fullName)
+    const age = useAppSelector((state) => state.user.age)
+    const emergencyContactName = useAppSelector((state) => state.user.emergencyContactName)
+    const emergencyContactPhone = useAppSelector((state) => state.user.emergencyContactPhone)
 
     useEffect(() => {
         if (timer > 0) {
@@ -51,7 +54,22 @@ export default function Otpverification(){
             if(isSignup){
                 dispatch(setLoggedIn())
                 await account.updateName({name: fullName});
-                router.replace("/roleselection")
+                dispatch(setRole('patient'));
+                await databases.createDocument(
+                          DATABASE_ID,
+                          COLLECTIONS.USER_PROFILES,
+                          userId,
+                          {
+                            userId,
+                            email,
+                            fullName,
+                            age,
+                            role: "patient",
+                            emergencyContactName,
+                            emergencyContactPhone
+                          }
+                        )
+                router.replace("/onboarding")
             }
             else{
                 const profiles = await databases.listDocuments({
