@@ -10,20 +10,22 @@ import {
   ScrollView,
   Pressable,
   PermissionsAndroid,
-  Platform
+  Platform,
+  ActivityIndicator
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Svg, { Polyline, Line } from 'react-native-svg';
 import { BleManager, Device } from 'react-native-ble-plx';
 import { predictECG } from '../../utils/ml_model/inference';
 import { getModel } from '../../utils/ml_model/modelLoader';
-import { ECGBuffer, ECGSample } from './ecgBuffer';
-import { simulateAlertDemo } from './handlealerts';
-import { HeartRateCalculator } from './heartRateCalculator';
+import { ECGBuffer, ECGSample } from '../../utils/monitoring_screen/ecgBuffer';
+import { simulateAlertDemo } from '../../utils/monitoring_screen/handlealerts';
+import { HeartRateCalculator } from '../../utils/monitoring_screen/heartRateCalculator';
 import { useBottomTabBarHeight } from '@react-navigation/bottom-tabs';
 import { useIsFocused } from '@react-navigation/native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Location from 'expo-location';
+import { useAppSelector } from '@/store/hooks';
 
 // ─── BLE Constants ────────────────────────────────────────────────
 const DEVICE_NAME         = 'ECG_BLE';
@@ -34,7 +36,7 @@ const CHARACTERISTIC_UUID = 'abcd1234-5678-1234-5678-abcdef123456';
 const bleManager = new BleManager();
 const ecgBuffer  = new ECGBuffer();
 const hrCalculator = new HeartRateCalculator();
-let   connectedDevice: Device | null = null;
+let connectedDevice: Device | null = null;
 
 // ─── Waveform Config ──────────────────────────────────────────────
 const SCREEN_WIDTH    = Dimensions.get('window').width;
@@ -144,6 +146,13 @@ function ECGWaveform({ samples }: WaveformProps) {
 // ─── Main Screen Component ────────────────────────────────────────
 type BLEStatus = 'disconnected' | 'scanning' | 'connecting' | 'connected';
 
+type BLEErrorType =
+  | 'none'
+  | 'bluetooth_off'
+  | 'permissions_denied'
+  | 'timeout'
+  | 'scan_failed';
+
 export default function HomeScreen() {
   const [bleStatus,    setBleStatus]    = useState<BLEStatus>('disconnected');
   const [waveformData, setWaveformData] = useState<ECGSample[]>([]);
@@ -151,10 +160,17 @@ export default function HomeScreen() {
   const recordingRef = useRef(0);
 
   const [classification, setClassification] = useState<string>('Waiting...');
-  const [confidence,     setConfidence]     = useState<number>(0);
-
+  const [confidence, setConfidence]     = useState<number>(0);
   const [heartRate, setHeartRate] = useState<number>(0);
 
+  const [bleErrorType, setBleErrorType] = useState<BLEErrorType>('none');
+
+  // NEW: Auto-reconnect state
+  const autoReconnectAttemptsRef = useRef(0);
+  const autoReconnectTimeoutRef =  useRef<number | null>(null);
+  const isAutoReconnectingRef = useRef(false);
+
+  const user = useAppSelector((state) => state.user);
 
   const tabBarHeight = useBottomTabBarHeight();
 
@@ -162,9 +178,9 @@ export default function HomeScreen() {
   useEffect(() => {
     async function initML() {
       try {
-        console.log('[ML] Loading model...');
+        // console.log('[ML] Loading model...');
         await getModel();
-        console.log('[ML] Model loaded ✅');
+        // console.log('[ML] Model loaded ✅');
 
         ecgBuffer.setOnMLWindow(async (window: number[]) => {
         try {
@@ -233,39 +249,60 @@ export default function HomeScreen() {
     return Object.values(result).every(v => v === PermissionsAndroid.RESULTS.GRANTED);
   }
 
-  const startBLEScan = useCallback(async() => {
+  const startBLEScan = useCallback(async () => {
+    // clear previous error whenever user tries again
+    setBleErrorType('none');
+
     const ok = await requestBlePermissionsAndroid();
     if (!ok) {
       console.warn('[BLE] Permissions not granted');
       setBleStatus('disconnected');
+      setBleErrorType('permissions_denied');
       return;
     }
+
     setBleStatus('scanning');
     console.log('[BLE] Scanning for:', DEVICE_NAME);
 
-    bleManager.startDeviceScan(null, { allowDuplicates: false }, (error, device) => {
-      if (error) {
-        console.error('[BLE] Scan error:', error.message);
-        setBleStatus('disconnected');
-        return;
-      }
-      if (!device || device.name !== DEVICE_NAME) return;
+    bleManager.startDeviceScan(
+      null,
+      { allowDuplicates: false },
+      (error, device) => {
+        if (error) {
+          // console.error('[BLE] Scan error:', error.message);
 
-      console.log(`[BLE] Found: ${device.name} (${device.id})`);
-      bleManager.stopDeviceScan();
-      connectToDevice(device);
-    });
+          // Very simple mapping – you can refine by inspecting error.errorCode/message
+          if (error.message?.toLowerCase().includes('bluetooth') ||
+              error.message?.toLowerCase().includes('powered off')) {
+            setBleErrorType('bluetooth_off');
+          } else {
+            setBleErrorType('scan_failed');
+          }
+
+          setBleStatus('disconnected');
+          return;
+        }
+
+        if (!device || device.name !== DEVICE_NAME) return;
+
+        console.log(`[BLE] Found: ${device.name} (${device.id})`);
+        bleManager.stopDeviceScan();
+        connectToDevice(device);
+      }
+    );
 
     setTimeout(() => {
       bleManager.stopDeviceScan();
       if (bleStatus === 'scanning') {
         console.warn('[BLE] Scan timeout.');
         setBleStatus('disconnected');
+        setBleErrorType('timeout');
       }
     }, 15000);
   }, [bleStatus]);
 
-  async function connectToDevice(device: Device) {
+
+  async function connectToDevice(device: Device, isAutoReconnect = false) {
     try {
       setBleStatus('connecting');
       console.log('[BLE] Connecting...');
@@ -277,16 +314,40 @@ export default function HomeScreen() {
       console.log('[BLE] Services discovered ✅');
       setBleStatus('connected');
 
+      // NEW: Stop auto-reconnect on success
+      autoReconnectAttemptsRef.current = 0;
+      isAutoReconnectingRef.current = false;
+      if (autoReconnectTimeoutRef.current !== null) {
+        clearTimeout(autoReconnectTimeoutRef.current);
+      }
+
       bleManager.onDeviceDisconnected(connected.id, (err, disc) => {
         console.warn(`[BLE] Disconnected from ${disc?.name ?? 'device'}`);
         connectedDevice = null;
         setBleStatus('disconnected');
+        setBleErrorType('none'); // clear manual errors on disconnect
+
+        // NEW: Auto-reconnect logic
+        autoReconnectAttemptsRef.current = 0;
+        isAutoReconnectingRef.current = false;
+        if (autoReconnectTimeoutRef.current !== null) {
+          clearTimeout(autoReconnectTimeoutRef.current);
+        }
+
+        // Start auto-reconnect if not already trying
+        scheduleAutoReconnect();
       });
 
       connected.monitorCharacteristicForService(
         SERVICE_UUID,
         CHARACTERISTIC_UUID,
         (error, characteristic) => {
+           // Ignore disconnect errors (they're normal when device goes out of range)
+          if (error && error.message?.includes('was disconnected')) {
+            console.warn('[BLE] Notify - device disconnected (expected)');
+            return;
+          }
+
           if (error) { console.error('[BLE] Notify error:', error.message); return; }
           if (!characteristic?.value) return;
 
@@ -300,20 +361,115 @@ export default function HomeScreen() {
 
       console.log('[BLE] Subscribed to ECG notifications ✅');
     } catch (err: any) {
-      console.error('[BLE] Connection failed:', err.message);
-      setBleStatus('disconnected');
-    }
+        // Change error logging based on context
+        if (isAutoReconnect) {
+          console.warn(`[AUTO-RECONNECT] Connection failed (attempt will retry): ${err.message}`);
+        } else {
+          console.error('[BLE] Connection failed:', err.message);
+        }
+        
+        setBleStatus('disconnected');
+      }
   }
+  
+
+  // NEW: Auto-reconnect helpers
+  const MAX_AUTO_RECONNECT_ATTEMPTS = 10;
+  const BASE_RECONNECT_DELAY_MS = 3000; // 3s initial delay
+
+  const scheduleAutoReconnect = () => {
+    if (autoReconnectTimeoutRef.current !== null) {
+      clearTimeout(autoReconnectTimeoutRef.current);
+    }
+
+    const delay = BASE_RECONNECT_DELAY_MS * Math.pow(2, autoReconnectAttemptsRef.current);
+    autoReconnectTimeoutRef.current = setTimeout(() => {
+      startAutoReconnectScan();
+    }, Math.min(delay, 30000)); // cap at 30s
+  };
+
+  const startAutoReconnectScan = () => {
+    if (isAutoReconnectingRef.current) return; // prevent overlapping scans
+    isAutoReconnectingRef.current = true;
+
+    console.log(`[AUTO-RECONNECT] Attempt ${autoReconnectAttemptsRef.current + 1}/${MAX_AUTO_RECONNECT_ATTEMPTS}...`);
+
+    bleManager.startDeviceScan(
+      null,
+      { allowDuplicates: false },
+      (error, device) => {
+        if (error) {
+          console.warn(`[AUTO-RECONNECT] Scan error:`, error.message);
+          isAutoReconnectingRef.current = false;
+          autoReconnectAttemptsRef.current += 1;
+
+          if (autoReconnectAttemptsRef.current < MAX_AUTO_RECONNECT_ATTEMPTS) {
+            scheduleAutoReconnect();
+          }
+          return;
+        }
+
+        if (!device || device.name !== DEVICE_NAME) return;
+
+        console.log(`[AUTO-RECONNECT] Found ${device.name}, connecting...`);
+        bleManager.stopDeviceScan();
+        connectToDevice(device);
+      }
+    );
+
+    // Timeout this scan too
+    setTimeout(() => {
+      bleManager.stopDeviceScan();
+      isAutoReconnectingRef.current = false;
+      autoReconnectAttemptsRef.current += 1;
+
+      if (autoReconnectAttemptsRef.current < MAX_AUTO_RECONNECT_ATTEMPTS) {
+        scheduleAutoReconnect();
+      }
+    }, 10000); // shorter timeout for auto-reconnect
+  };
+
 
   // ── Button label helper ──
   const buttonLabel = () => {
-    switch (bleStatus) {
-      case 'scanning':    return 'Scanning...';
-      case 'connecting':  return 'Connecting...';
-      case 'connected':   return 'Connected ✅';
-      default:            return 'Connect to ECG_BLE';
+    if (bleStatus === 'scanning') {
+      return 'Scanning...';
+    }
+
+    if (bleStatus === 'connected') {
+      return 'Connected ✅';
+    }
+
+    // Disconnected states – reflect errors
+    switch (bleErrorType) {
+      case 'bluetooth_off':
+        return 'Retry scan';
+      case 'permissions_denied':
+        return 'Retry scan';
+      case 'timeout':
+        return 'Retry scan';
+      case 'scan_failed':
+        return 'Retry scan';
+      default:
+        return 'Connect to ECG_BLE';
     }
   };
+
+  const handleTriggerAlert = async () => {
+    // Pass the user object. 
+    // If you haven't signed in, 'user' will be the initial state, 
+    // and the function will use the fallbacks we set above.
+    await simulateAlertDemo(user);
+  };
+
+  // NEW: Cleanup auto-reconnect timers
+  useEffect(() => {
+    return () => {
+      if (autoReconnectTimeoutRef.current !== null) {
+        clearTimeout(autoReconnectTimeoutRef.current);
+      }
+    };
+  }, []);
 
   return (
     <SafeAreaView className="flex-1 bg-white" edges={['top']}>
@@ -357,25 +513,72 @@ export default function HomeScreen() {
         <View className="bg-[#0f1b2d] rounded-2xl p-4">
           <Text className="text-[#8899aa] text-xs mb-1">BLE Device</Text>
           <Text className="text-white text-sm my-1">
-            {bleStatus === 'connected' ? '🔵 Connected to ECG_BLE' : '✖  Not connected'}
+            {bleStatus === 'connected' ? (
+              '🔵 Connected to ECG_BLE'
+            ) : bleStatus === 'scanning' ? (
+              '🔄 Scanning...'
+            ) : autoReconnectAttemptsRef.current > 0 ? (
+              `🔄 Auto-reconnecting... (${autoReconnectAttemptsRef.current}/${MAX_AUTO_RECONNECT_ATTEMPTS})`
+            ) : (
+              '✖ Not connected'
+            )}
           </Text>
+
           <Text className="text-[#556677] text-xs mb-3">Real ECG Data 360 Hz</Text>
 
           <TouchableOpacity
-            className={`bg-[#00e676] rounded-3xl py-4 items-center mt-3 ${
-              bleStatus === 'connected' ? 'bg-[#1a4a2e]' : ''
+            className={`rounded-3xl py-4 items-center mt-3 ${
+              bleStatus === 'connected' ? 'bg-[#1a4a2e]' : 'bg-[#00e676]'
             }`}
             onPress={startBLEScan}
-            disabled={bleStatus === 'scanning' || bleStatus === 'connecting' || bleStatus === 'connected'}
+            disabled={
+              bleStatus === 'scanning' ||
+              bleStatus === 'connecting'
+            }
             activeOpacity={0.8}
           >
-            <Text className="text-black text-base font-bold">{buttonLabel()}</Text>
+            {/* Inside button: show spinner while scanning, else label */}
+            {bleStatus === 'scanning' ? (
+              <View className="flex-row items-center">
+                <ActivityIndicator size="small" color="#000" />
+                <Text className="ml-2 text-black text-base font-bold">
+                  Scanning...
+                </Text>
+              </View>
+            ) : (
+              <Text className="text-black text-base font-bold">
+                {buttonLabel()}
+              </Text>
+            )}
           </TouchableOpacity>
+
+          {/* Error guidance text */}
+          {bleErrorType !== 'none' && (
+            <View className="mt-2 flex-row items-start">
+              <Ionicons
+                name="warning-outline"
+                size={14}
+                color="#ffb74d"
+                style={{ marginTop: 1 }}
+              />
+              <Text className="ml-1 text-[11px] text-[#ffb74d] flex-1">
+                {bleErrorType === 'bluetooth_off' &&
+                  'Bluetooth is off. Turn it on, then tap Retry to reconnect.'}
+                {bleErrorType === 'permissions_denied' &&
+                  'Bluetooth permission is disabled. Enable it in Settings, then tap Retry.'}
+                {bleErrorType === 'timeout' &&
+                  'No ECG device found. Make sure it is powered on and nearby, then tap Retry.'}
+                {bleErrorType === 'scan_failed' &&
+                  'Scan failed. Check Bluetooth and try again.'}
+              </Text>
+            </View>
+          )}
         </View>
+
 
         <View className="bg-[#0f1b2d] rounded-2xl p-4">
           <Pressable
-            onPress={simulateAlertDemo}
+            onPress={handleTriggerAlert}
             android_ripple={{ color: '#1f2933' }}
             className="flex-row items-center justify-center border border-[#00e676] rounded-3xl py-3 px-4"
           >

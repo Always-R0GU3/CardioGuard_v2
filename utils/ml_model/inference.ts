@@ -17,7 +17,10 @@ export async function predictECG(rawSignal: number[]): Promise<PredictionResult>
   const model = await getModel();
 
   // 1. Normalize using StandardScaler → returns Float32Array(187)
-  const scaledInput: Float32Array = applyScaler(rawSignal);
+  // const scaledInput: Float32Array = applyScaler(rawSignal);
+
+  const scaledRaw = applyScaler(rawSignal);
+  const scaledInput = new Float32Array(scaledRaw); // always a fresh, zero-offset copy
 
   // 2. react-native-fast-tflite expects ArrayBuffer inputs.
   //    Model input shape is (1, 187, 1) but we pass the flat Float32Array(187).

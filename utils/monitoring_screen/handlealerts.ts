@@ -3,7 +3,7 @@ import * as Location from 'expo-location';
 const API_URL = process.env.EXPO_PUBLIC_URL!;
 const API_KEY = process.env.EXPO_PUBLIC_X_API_Key!;
 
-export const simulateAlertDemo = async (): Promise<void> => {
+export const simulateAlertDemo = async (userData?: any): Promise<void> => {
   try {
     // ── 1. Get current location (silent — permission already granted on screen mount) ──
     let lat = 0;
@@ -24,9 +24,9 @@ export const simulateAlertDemo = async (): Promise<void> => {
     // ── 2. Build body with live location ──
     const alertBody = {
       patient: {
-        name: "John Doe",
-        age: 58,
-        user_name: "johndoe",
+        name: userData?.fullName || "John Doe",
+        age: userData?.age || 58,
+        user_name: userData?.email || "johndoe@demo.com",
         device_name: "AD8232 + ESP32",
       },
       prediction: {
