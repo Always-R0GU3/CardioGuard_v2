@@ -3,7 +3,15 @@ import * as Location from 'expo-location';
 const API_URL = process.env.EXPO_PUBLIC_URL!;
 const API_KEY = process.env.EXPO_PUBLIC_X_API_Key!;
 
-export const simulateAlertDemo = async (userData?: any): Promise<void> => {
+interface AlertConfig {
+  ecgSnapshot: number[];
+  rhythmClass: string;
+  confidence:  number;
+  heartRate:   number;
+  severity:    'High' | 'Medium' | 'Low';
+}
+
+export const simulateAlertDemo = async (userData?: any, alertConfig?: AlertConfig): Promise<void> => {
   try {
     // ── 1. Get current location (silent — permission already granted on screen mount) ──
     let lat = 0;
@@ -31,16 +39,16 @@ export const simulateAlertDemo = async (userData?: any): Promise<void> => {
       },
       prediction: {
         condition: "Arrhythmia",
-        severity: "High",
-        confidence: 0.94,
-        heart_rate: 112,
-        rhythm_class: "A",
+        severity:    alertConfig?.severity    ?? "High",
+        confidence:  alertConfig?.confidence  ?? 0.94,
+        heart_rate:  alertConfig?.heartRate   ?? 112,
+        rhythm_class: alertConfig?.rhythmClass ?? "A",
       },
       location: {
         lat,   // ← real coords
         lng,
       },
-      ecg_snapshot: [
+      ecg_snapshot: alertConfig?.ecgSnapshot ?? [
         0.1, 0.2, 0.5, 1.2, 0.8, 0.1, -0.1, 0.0, 0.1, 0.2,
         0.5, 1.2, 0.8, 0.1, -0.1, 0.0, 0.1, 0.2, 0.5, 1.2,
         0.8, 0.1, -0.1, 0.0, 0.1, 0.2, 0.5, 1.2, 0.8, 0.1,

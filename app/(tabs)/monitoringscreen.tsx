@@ -11,7 +11,8 @@ import {
   Pressable,
   PermissionsAndroid,
   Platform,
-  ActivityIndicator
+  ActivityIndicator,
+  Modal
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Svg, { Polyline, Line } from 'react-native-svg';
@@ -26,6 +27,9 @@ import { useIsFocused } from '@react-navigation/native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Location from 'expo-location';
 import { useAppSelector } from '@/store/hooks';
+import { autoAlertManager } from '../../utils/monitoring_screen/autoAlertManager';
+import { applyScaler }       from '../../utils/ml_model/scaler';
+import { AlertFiredInfo } from '../../utils/monitoring_screen/autoAlertManager';
 
 // ─── BLE Constants ────────────────────────────────────────────────
 const DEVICE_NAME         = 'ECG_BLE';
@@ -143,6 +147,65 @@ function ECGWaveform({ samples }: WaveformProps) {
   );
 }
 
+// ─── Emergency Alert Overlay ──────────────────────────────────────
+interface EmergencyOverlayProps {
+    visible:  boolean;
+    details:  AlertFiredInfo | null;
+    onDismiss: () => void;
+  }
+
+  function EmergencyOverlay({ visible, details, onDismiss }: EmergencyOverlayProps) {
+    return (
+      <Modal
+        visible={visible}
+        animationType="fade"
+        statusBarTranslucent     // covers status bar on Android
+        onRequestClose={onDismiss}
+      >
+        <View style={{ flex: 1, backgroundColor: '#1a0000', justifyContent: 'center', alignItems: 'center', padding: 32 }}>
+          <Text style={{ fontSize: 64 }}>🚨</Text>
+
+          <Text style={{ color: '#ff5252', fontSize: 26, fontWeight: 'bold', textAlign: 'center', marginTop: 16 }}>
+            CARDIAC ALERT DETECTED
+          </Text>
+
+          <Text style={{ color: '#ffcccc', fontSize: 14, textAlign: 'center', marginTop: 12 }}>
+            An emergency alert has been sent to the monitoring team.
+          </Text>
+
+          {details && (
+            <View style={{ marginTop: 28, gap: 8, alignItems: 'center' }}>
+              <Text style={{ color: '#ff8a80', fontSize: 14 }}>
+                Rhythm Class : {details.rhythmClass}
+              </Text>
+              <Text style={{ color: '#ff8a80', fontSize: 14 }}>
+                Severity      : {details.severity}
+              </Text>
+              <Text style={{ color: '#ff8a80', fontSize: 14 }}>
+                Confidence    : {(details.confidence * 100).toFixed(1)}%
+              </Text>
+              <Text style={{ color: '#ff8a80', fontSize: 14 }}>
+                Heart Rate    : {details.heartRate > 0 ? `${details.heartRate} bpm` : 'N/A'}
+              </Text>
+            </View>
+          )}
+
+          <TouchableOpacity
+            onPress={onDismiss}
+            style={{ marginTop: 48, borderWidth: 1, borderColor: '#ff5252', borderRadius: 30, paddingVertical: 14, paddingHorizontal: 48 }}
+          >
+            <Text style={{ color: '#ff5252', fontWeight: 'bold', fontSize: 15 }}>Dismiss</Text>
+          </TouchableOpacity>
+
+          <Text style={{ color: '#663333', fontSize: 11, marginTop: 16, textAlign: 'center' }}>
+            Monitoring continues in the background.
+          </Text>
+        </View>
+      </Modal>
+    );
+  }
+
+
 // ─── Main Screen Component ────────────────────────────────────────
 type BLEStatus = 'disconnected' | 'scanning' | 'connecting' | 'connected';
 
@@ -164,6 +227,8 @@ export default function HomeScreen() {
   const [heartRate, setHeartRate] = useState<number>(0);
 
   const [bleErrorType, setBleErrorType] = useState<BLEErrorType>('none');
+  const [showEmergency, setShowEmergency] = useState(false);
+  const [alertDetails,  setAlertDetails]  = useState<AlertFiredInfo | null>(null);
 
   // NEW: Auto-reconnect state
   const autoReconnectAttemptsRef = useRef(0);
@@ -171,6 +236,9 @@ export default function HomeScreen() {
   const isAutoReconnectingRef = useRef(false);
 
   const user = useAppSelector((state) => state.user);
+
+  const heartRateRef = useRef<number>(0);
+  const userRef      = useRef<any>(user);
 
   const tabBarHeight = useBottomTabBarHeight();
 
@@ -182,6 +250,13 @@ export default function HomeScreen() {
         await getModel();
         // console.log('[ML] Model loaded ✅');
 
+        // ── ADD right after await getModel() ──
+        autoAlertManager.setOnAlertFired((info: AlertFiredInfo) => {
+          setAlertDetails(info);
+          setShowEmergency(true);
+        });
+
+
         ecgBuffer.setOnMLWindow(async (window: number[]) => {
         try {
           const result = await predictECG(window);
@@ -189,6 +264,15 @@ export default function HomeScreen() {
             setClassification(result.className);
             setConfidence(result.confidence);
            // ────────────────────────
+
+            const scaledWindow = Array.from(applyScaler(window));
+            autoAlertManager.feed(
+              result.className,
+              scaledWindow,
+              result.confidence,
+              heartRateRef.current,
+              userRef.current,
+            );
 
           console.log('─────────────────────────────────────');
           console.log(`[ML] Class     : ${result.className}`);
@@ -223,6 +307,7 @@ export default function HomeScreen() {
   // ── Sample callback: update waveform display ──
   useEffect(() => {
      hrCalculator.setOnHeartRate((bpm: number) => {
+      heartRateRef.current = bpm;
       setHeartRate(bpm);
     });
 
@@ -459,6 +544,10 @@ export default function HomeScreen() {
     // Pass the user object. 
     // If you haven't signed in, 'user' will be the initial state, 
     // and the function will use the fallbacks we set above.
+
+    // ── ADD these two lines before the existing call ──
+    setAlertDetails({ rhythmClass: 'A', severity: 'High', confidence: 0.94, heartRate: 112 });
+    setShowEmergency(true);
     await simulateAlertDemo(user);
   };
 
@@ -471,8 +560,20 @@ export default function HomeScreen() {
     };
   }, []);
 
+  useEffect(() => {
+    userRef.current = user;
+  }, [user]);
+
   return (
     <SafeAreaView className="flex-1 bg-white" edges={['top']}>
+
+      {/* ── Emergency Overlay ── */}
+      <EmergencyOverlay
+        visible={showEmergency}
+        details={alertDetails}
+        onDismiss={() => setShowEmergency(false)}
+      />
+
       <FocusAwareStatusBar
         barStyle="dark-content"
         backgroundColor="#0a0f1e"
