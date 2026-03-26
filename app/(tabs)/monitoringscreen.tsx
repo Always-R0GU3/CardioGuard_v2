@@ -27,9 +27,8 @@ import { useIsFocused } from '@react-navigation/native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Location from 'expo-location';
 import { useAppSelector } from '@/store/hooks';
-import { autoAlertManager } from '../../utils/monitoring_screen/autoAlertManager';
+import { autoAlertManager, AlertFiredInfo } from '../../utils/monitoring_screen/autoAlertManager';
 import { applyScaler }       from '../../utils/ml_model/scaler';
-import { AlertFiredInfo } from '../../utils/monitoring_screen/autoAlertManager';
 
 // ─── BLE Constants ────────────────────────────────────────────────
 const DEVICE_NAME         = 'ECG_BLE';

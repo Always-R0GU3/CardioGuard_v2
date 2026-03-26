@@ -135,7 +135,7 @@ export default function SignUp() {
             Create Account
         </Text>
         <Text className="text-gray-500 mb-8 font-medium">
-            Join CardioGuard for real-time heart monitoring
+            Join CardioRaksha for real-time heart monitoring
         </Text>
 
         {/* Email Input */}
