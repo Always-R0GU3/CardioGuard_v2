@@ -74,7 +74,7 @@ export default function SignIn(){
         Welcome back to
       </Text>
       <Text className="text-4xl text-center mb-12 text-[#007AFF]">
-        CardioGuard
+        CardioRaksha
       </Text>
 
       {/* Email ID Input */}

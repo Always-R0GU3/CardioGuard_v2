@@ -8,8 +8,8 @@ import scalerParams from '../../assets/ml_model/scaler.json';
 //   params = {"mean_": scaler.mean_.tolist(), "scale_": scaler.scale_.tolist()}
 //   with open("scaler_params.json", "w") as f: json.dump(params, f)
 
-const MEAN: number[] = scalerParams.mean;
-const SCALE: number[] = scalerParams.scale;
+const MEAN: number[] = scalerParams.mean_;
+const SCALE: number[] = scalerParams.scale_;
 
 /**
  * Applies StandardScaler normalization: z = (x - mean) / scale

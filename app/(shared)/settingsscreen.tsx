@@ -247,7 +247,7 @@ export default function SettingsScreen() {
 
           {/* Version */}
           <Text className="text-center text-xs text-gray-500 pt-4">
-            CardioGuard v1.0.0
+            CardioRaksha v1.0.0
           </Text>
         </View>
       </ScrollView>

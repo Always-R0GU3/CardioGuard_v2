@@ -176,7 +176,7 @@ export default function CardioGuardScreen() {
 
       {/* Title */}
       <AnimatedText style={[styles.title, titleStyle]}>
-        CardioGuard
+        CardioRaksha
       </AnimatedText>
 
       {/* Subtitle */}
